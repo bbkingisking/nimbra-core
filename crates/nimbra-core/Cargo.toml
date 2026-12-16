@@ -66,14 +66,10 @@ security-framework = "3.7"
 [target.'cfg(target_os = "windows")'.dependencies]
 schannel = "0.1.31"
 
-# Linux keeps sign-ins in the Secret Service (GNOME Keyring, KWallet) over D-Bus: zbus, in
-# Rust, so nothing links libdbus. Without these, keyring falls back to a store in memory and
-# every sign-in is lost on quit.
+# Linux uses a file-backed keyring credential builder (secret_store/file.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
-# The same Secret Service client keyring uses, to make the default collection when a desktop
-# that logged in without a password has none (`secret_store`).
-secret-service = { version = "4", features = ["rt-async-io-crypto-rust"] }
+libc = "0.2"
+tempfile = "3"
 
 [dev-dependencies]
 # Already built for `imap`: the push server's own format regexes, checked against ours.

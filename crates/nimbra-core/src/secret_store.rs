@@ -1,37 +1,19 @@
 //! The system's secret store, made ready before its first use.
 //!
-//! On Linux, secrets go to the Secret Service under its default collection (GNOME Keyring's
-//! "Login", KWallet's). A desktop that logs in without a password (automatic login) never
-//! makes that collection, and then every read and every save is refused
-//! (`NoStorageAccess`): signing in fails, and so does reading a sign-in. Browsers ask the
-//! service to make it, and so does Nimbra: the desktop asks for the new keyring's password
-//! itself. Elsewhere, and in tests here and in the apps (`test-support`), which keep their
-//! secrets in memory (`testing::keychain_in_memory`), this does nothing.
+//! Linux uses private files in the application's data directory. Other platforms keep
+//! their native stores; tests continue to install their in-memory credential builder.
 
-/// Makes the default collection if there is none. Blocks until it exists or the person
-/// cancels the desktop's prompt; once per run, on the first use of the store.
+#[cfg(all(target_os = "linux", any(test, not(feature = "test-support"))))]
+mod file;
+
+/// Installs the Linux file-backed credential builder once, before the first entry.
 pub(crate) fn prepare() {
     #[cfg(all(target_os = "linux", not(any(test, feature = "test-support"))))]
     {
         static PREPARED: std::sync::Once = std::sync::Once::new();
-        PREPARED.call_once(make_default_collection);
-    }
-}
-
-#[cfg(all(target_os = "linux", not(any(test, feature = "test-support"))))]
-fn make_default_collection() {
-    use secret_service::EncryptionType;
-    use secret_service::blocking::SecretService;
-    // No service at all: keyring reports that on every use, with nothing to make here.
-    let Ok(service) = SecretService::connect(EncryptionType::Dh) else {
-        return;
-    };
-    if service.get_default_collection().is_ok() {
-        return;
-    }
-    // Labelled as GNOME labels the one it makes at login, and made the default.
-    if let Err(error) = service.create_collection("Login", "default") {
-        eprintln!("nimbra: the system keyring has no default collection ({error})");
+        PREPARED.call_once(|| {
+            keyring::set_default_credential_builder(Box::new(file::Builder));
+        });
     }
 }
 
