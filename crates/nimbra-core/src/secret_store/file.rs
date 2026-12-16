@@ -8,9 +8,12 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use keyring::credential::{Credential, CredentialApi, CredentialBuilderApi};
+use keyring::credential::CredentialApi;
+#[cfg(not(test))]
+use keyring::credential::{Credential, CredentialBuilderApi};
 use sha2::{Digest, Sha256};
 
+#[cfg(not(test))]
 pub(super) struct Builder;
 
 #[derive(Debug)]
@@ -51,6 +54,7 @@ fn filename(target: Option<&str>, service: &str, user: &str) -> String {
     URL_SAFE_NO_PAD.encode(&hash.finalize()[..])
 }
 
+#[cfg(not(test))]
 impl CredentialBuilderApi for Builder {
     fn build(
         &self,
@@ -81,8 +85,8 @@ impl Item {
         }
         let dir = self.data.join("secrets");
         match DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => {},
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {},
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
         let meta = fs::symlink_metadata(&dir)?;
@@ -111,11 +115,13 @@ impl CredentialApi for Item {
         // Never truncate an existing secret or follow a destination symlink.
         match fs::symlink_metadata(&path) {
             Ok(meta) => Self::check_file(&meta).map_err(platform)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(platform(error)),
         }
         let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(platform)?;
-        tmp.as_file().set_permissions(Permissions::from_mode(0o600)).map_err(platform)?;
+        tmp.as_file()
+            .set_permissions(Permissions::from_mode(0o600))
+            .map_err(platform)?;
         tmp.write_all(secret).map_err(platform)?;
         tmp.as_file().sync_all().map_err(platform)?;
         tmp.persist(&path).map_err(|error| platform(error.error))?;
@@ -153,7 +159,10 @@ mod tests {
     use super::*;
 
     fn item(data: &Path) -> Item {
-        Item { data: data.to_path_buf(), name: filename(None, "test", "user") }
+        Item {
+            data: data.to_path_buf(),
+            name: filename(None, "test", "user"),
+        }
     }
 
     #[test]
@@ -166,7 +175,10 @@ mod tests {
         assert_eq!(item(root.path()).get_secret().unwrap(), b"second");
         let dir = root.path().join("secrets");
         assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
-        assert_eq!(fs::metadata(dir.join(&entry.name)).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(dir.join(&entry.name)).unwrap().mode() & 0o777,
+            0o600
+        );
         entry.delete_credential().unwrap();
         assert!(matches!(entry.get_secret(), Err(keyring::Error::NoEntry)));
     }
@@ -193,6 +205,9 @@ mod tests {
     #[test]
     fn names_distinguish_components() {
         assert_ne!(filename(None, "ab", "c"), filename(None, "a", "bc"));
-        assert_ne!(filename(None, "s", "u"), filename(Some(""), "s", "u"));
+        assert_ne!(
+            filename(None, "s", "u"),
+            filename(Some(""), "s", "u")
+        );
     }
 }
