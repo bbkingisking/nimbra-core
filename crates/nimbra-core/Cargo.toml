@@ -82,13 +82,10 @@ schannel = "0.1.31"
 # Credential Manager, with keyring 3's target names (`{user}.{service}`).
 windows-native-keyring-store = { version = "1.1", default-features = false }
 
-# Linux keeps sign-ins in the Secret Service (GNOME Keyring, KWallet) over D-Bus: zbus, in
-# Rust on async-io, with Rust crypto, so nothing links libdbus.
+# The Linux fork uses the existing owner-only credential files, without D-Bus.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus-secret-service-keyring-store = { version = "1", features = ["rt-async-io-crypto-rust"] }
-# The same Secret Service client (and version) that store uses, to make the default
-# collection when a desktop that logged in without a password has none (`secret_store`).
-secret-service = { version = "5", features = ["rt-async-io-crypto-rust"] }
+libc = "0.2"
+tempfile = "3"
 
 [dev-dependencies]
 # Already built for `imap`: the push server's own format regexes, checked against ours.

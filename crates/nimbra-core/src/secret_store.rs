@@ -1,19 +1,10 @@
-//! The system's secret store, made ready before its first use.
-//!
-//! On Linux, secrets go to the Secret Service under its default collection (GNOME Keyring's
-//! "Login", KWallet's). A desktop that logs in without a password (automatic login) never
-//! makes that collection, and then every read and every save is refused
-//! (`NoStorageAccess`): signing in fails, and so does reading a sign-in. Browsers ask the
-//! service to make it, and so does Nimbra: the desktop asks for the new keyring's password
-//! itself. Elsewhere, and in tests here and in the apps (`test-support`), which keep their
-//! secrets in memory (`testing::keychain_in_memory`), this does nothing.
+//! Platform credential entry points. The Linux fork uses owner-only files with the
+//! original fork's path and filename scheme, without starting Secret Service.
 
-use std::time::Duration;
+#[cfg(all(target_os = "linux", any(test, not(feature = "test-support"))))]
+mod file;
 
-/// The system's secret store did not start: on Linux, D-Bus starts it on first use, and a
-/// keyring installed but unable to take its name (a second daemon that hands over to one
-/// on another session) made every use wait out D-Bus's two minutes, again and again.
-/// Every use fails with this for the rest of the run instead.
+/// Compatibility marker for callers that distinguish Secret Service startup errors.
 #[derive(Debug)]
 pub struct Unavailable;
 
@@ -31,40 +22,23 @@ pub fn unavailable(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.is::<Unavailable>())
 }
 
-/// How long the secret store is given to start. Starting needs no one, and takes a moment
-/// where there is one; what may follow (the desktop asking for a new keyring's password)
-/// waits for the person however long they take.
-#[cfg_attr(
-    not(all(target_os = "linux", not(any(test, feature = "test-support")))),
-    allow(dead_code)
-)]
-const START_WAIT: Duration = Duration::from_secs(20);
-
-/// The credential `user` of `service`, once the store is ready (`prepare`).
+/// The credential `user` of `service`, without a system keyring on production Linux.
 pub(crate) fn entry(service: &str, user: &str) -> keyring_core::Result<keyring_core::Entry> {
-    prepare()?;
-    keyring_core::Entry::new(service, user)
-}
-
-/// Starts the store and makes its default collection if there is none, once per run, on
-/// its first use. Blocks until that collection exists or the person cancels the desktop's
-/// prompt; `Unavailable` when the store did not start within `START_WAIT`. Then makes the
-/// system's store the default (`use_system_store`).
-fn prepare() -> keyring_core::Result<()> {
     #[cfg(all(target_os = "linux", not(any(test, feature = "test-support"))))]
     {
-        static STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*STARTED.get_or_init(|| started_within(START_WAIT, make_default_collection)) {
-            return Err(keyring_core::Error::NoStorageAccess(Box::new(Unavailable)));
-        }
+        file::entry(service, user)
     }
-    use_system_store()
+    #[cfg(not(all(target_os = "linux", not(any(test, feature = "test-support")))))]
+    {
+        use_system_store()?;
+        keyring_core::Entry::new(service, user)
+    }
 }
 
 /// Makes the system's own store the one every entry goes to, the first time one is needed,
 /// unless there already is one: the app's (`SecretStore` on iOS and Android) or the tests'
-/// in memory (`testing::keychain_in_memory`), which may also replace it later. A store that
-/// fails to open (no Secret Service on the bus) is tried again on the next use.
+/// in memory (`testing::keychain_in_memory`), which may also replace it later.
+#[cfg(not(all(target_os = "linux", not(any(test, feature = "test-support")))))]
 fn use_system_store() -> keyring_core::Result<()> {
     static SET: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
     let mut set = SET
@@ -98,124 +72,12 @@ fn system_store() -> keyring_core::Result<std::sync::Arc<keyring_core::Credentia
     Ok(windows_native_keyring_store::Store::new()?)
 }
 
-/// The Secret Service, with the items keyring 3 made (`linux::Keyring3`).
-#[cfg(target_os = "linux")]
-fn system_store() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
-    Ok(std::sync::Arc::new(linux::Keyring3(
-        zbus_secret_service_keyring_store::Store::new()?,
-    )))
-}
-
-/// No store of the system's: the app gives its own (`SecretStore` on Android).
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "windows",
-    target_os = "linux"
-)))]
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "ios", target_os = "windows")),
+    any(not(target_os = "linux"), test, feature = "test-support")
+))]
 fn system_store() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
     Err(keyring_core::Error::NoDefaultStore)
-}
-
-#[cfg(target_os = "linux")]
-mod linux {
-    use keyring_core::api::CredentialStoreApi;
-    use std::collections::HashMap;
-    use std::sync::Arc;
-
-    /// The Secret Service store, finding and making items as keyring 3 did. keyring 3 gave
-    /// every item the attribute `target` "default" and looked items up by `target`,
-    /// `service` and `username` in every collection, making new ones in the default
-    /// collection. Without a `target`, keyring 4's store looks up by `service` and
-    /// `username` alone and makes items without one; with `target` "default" it looks up
-    /// and makes them as keyring 3 did, so every sign-in saved before is found, and one
-    /// saved now is found by keyring 3 too.
-    pub(super) struct Keyring3(pub Arc<zbus_secret_service_keyring_store::Store>);
-
-    /// The `target` keyring 3 gave every item.
-    pub(super) const TARGET: &str = "default";
-
-    impl CredentialStoreApi for Keyring3 {
-        fn vendor(&self) -> String {
-            self.0.vendor()
-        }
-
-        fn id(&self) -> String {
-            self.0.id()
-        }
-
-        fn build(
-            &self,
-            service: &str,
-            user: &str,
-            modifiers: Option<&HashMap<&str, &str>>,
-        ) -> keyring_core::Result<keyring_core::Entry> {
-            let mut modifiers = modifiers.cloned().unwrap_or_default();
-            modifiers.entry("target").or_insert(TARGET);
-            self.0.build(service, user, Some(&modifiers))
-        }
-
-        fn search(
-            &self,
-            spec: &HashMap<&str, &str>,
-        ) -> keyring_core::Result<Vec<keyring_core::Entry>> {
-            self.0.search(spec)
-        }
-
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-
-        fn persistence(&self) -> keyring_core::CredentialPersistence {
-            self.0.persistence()
-        }
-
-        fn debug_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            self.0.debug_fmt(f)
-        }
-    }
-}
-
-/// Runs `start` on a thread of its own: whether it said it `started` (by calling it)
-/// within `wait`. Once it has, what it does after is waited for whole. One that ends
-/// without saying so (an error, a panic) counts as started, for its error to come from
-/// the store itself.
-#[cfg_attr(
-    not(all(target_os = "linux", not(any(test, feature = "test-support")))),
-    allow(dead_code)
-)]
-fn started_within(wait: Duration, start: impl FnOnce(&dyn Fn()) + Send + 'static) -> bool {
-    let (told, heard) = std::sync::mpsc::channel();
-    let starting = std::thread::spawn(move || start(&|| _ = told.send(())));
-    match heard.recv_timeout(wait) {
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            eprintln!("nimbra: {Unavailable} within {}s", wait.as_secs());
-            false
-        }
-        _ => {
-            let _ = starting.join();
-            true
-        }
-    }
-}
-
-#[cfg(all(target_os = "linux", not(any(test, feature = "test-support"))))]
-fn make_default_collection(started: &dyn Fn()) {
-    use secret_service::EncryptionType;
-    use secret_service::blocking::SecretService;
-    let service = SecretService::connect(EncryptionType::Dh);
-    started();
-    // No service at all: keyring reports that on every use, with nothing to make here.
-    let Ok(service) = service else {
-        return;
-    };
-    if service.get_default_collection().is_ok() {
-        return;
-    }
-    // Labelled as GNOME labels the one it makes at login, and made the default.
-    if let Err(error) = service.create_collection("Login", "default") {
-        eprintln!("nimbra: the system keyring has no default collection ({error})");
-    }
 }
 
 /// The most a secret takes in one credential, in UTF-16 units. Windows' Credential Manager
@@ -316,34 +178,6 @@ pub(crate) fn forget(service: &str, user: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_store_that_starts_is_waited_for_whole_and_one_that_does_not_is_given_up() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::time::Instant;
-        let wait = Duration::from_millis(200);
-
-        // Started at once, then a prompt that takes longer than `wait`: waited for.
-        let answered = Arc::new(AtomicBool::new(false));
-        let prompt = answered.clone();
-        assert!(started_within(wait, move |started| {
-            started();
-            std::thread::sleep(wait * 2);
-            prompt.store(true, Ordering::SeqCst);
-        }));
-        assert!(answered.load(Ordering::SeqCst));
-
-        // Never started: given up after `wait`, not after it ends.
-        let asked = Instant::now();
-        assert!(!started_within(wait, |_| std::thread::sleep(
-            Duration::from_secs(5)
-        )));
-        assert!(asked.elapsed() < Duration::from_secs(2));
-
-        // Ended without saying so (an error): the store's own error is the answer.
-        assert!(started_within(wait, |_| {}));
-    }
 
     #[test]
     fn its_not_starting_is_told_apart_through_the_context_given_it() {
