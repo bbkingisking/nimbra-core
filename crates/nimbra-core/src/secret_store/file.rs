@@ -35,7 +35,10 @@ fn missing(error: io::Error) -> keyring::Error {
 }
 
 fn denied() -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, "unsafe Nimbra credential path or permissions")
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "unsafe Nimbra credential path or permissions",
+    )
 }
 
 fn owned(meta: &Metadata) -> bool {
@@ -205,9 +208,6 @@ mod tests {
     #[test]
     fn names_distinguish_components() {
         assert_ne!(filename(None, "ab", "c"), filename(None, "a", "bc"));
-        assert_ne!(
-            filename(None, "s", "u"),
-            filename(Some(""), "s", "u")
-        );
+        assert_ne!(filename(None, "s", "u"), filename(Some(""), "s", "u"));
     }
 }
